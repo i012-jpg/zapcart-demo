@@ -5,6 +5,9 @@ A responsive, front-end quick-commerce storefront demo built with plain HTML, CS
 ## Features
 
 - Product search and category browsing
+- Product filters for category, price, and discount; sorting by price, discount, or name
+- Select and save delivery addresses for checkout
+- Persistent wishlist with product heart controls
 - Promotional banners, product details, ratings, and recommendations
 - Cart with quantity controls, minimum order amount, and item limits
 - Demo coupon: `ZAP100` (₹100 off eligible orders)

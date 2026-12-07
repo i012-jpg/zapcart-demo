@@ -60,6 +60,44 @@
   const MIN_ORDER_AMOUNT = 99;
   const MAX_ITEM_QUANTITY = 10;
   const MAX_CART_ITEMS = 30;
+  const savedWishlist = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("zapcart-wishlist") || "[]");
+    } catch {
+      return [];
+    }
+  })();
+  const wishlist = new Set(savedWishlist.filter((id) => products.some((product) => product.id === id)));
+  const defaultAddress = { id: "home", label: "Home", address: "Sector 18, Noida, Uttar Pradesh 201301" };
+  const addresses = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("zapcart-addresses") || "[]");
+      const valid = Array.isArray(saved) ? saved.filter((item) =>
+        item
+        && typeof item.id === "string"
+        && /^[a-zA-Z0-9_-]+$/.test(item.id)
+        && typeof item.label === "string"
+        && typeof item.address === "string"
+        && item.label.trim()
+        && item.address.trim()
+      ).map((item) => ({
+        id: item.id,
+        label: item.label.trim().slice(0, 24),
+        address: item.address.trim().slice(0, 200)
+      })) : [];
+      return valid.length ? valid : [defaultAddress];
+    } catch {
+      return [defaultAddress];
+    }
+  })();
+  let selectedAddressId = (() => {
+    try {
+      const savedId = localStorage.getItem("zapcart-selected-address");
+      return addresses.some((address) => address.id === savedId) ? savedId : addresses[0].id;
+    } catch {
+      return addresses[0].id;
+    }
+  })();
   let activeCategory = "All";
   let toastTimer;
   let verifiedPhone = "";
@@ -71,6 +109,84 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function getSelectedAddress() {
+    return addresses.find((address) => address.id === selectedAddressId) || addresses[0];
+  }
+
+  function escapeHTML(value) {
+    return String(value).replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    })[character]);
+  }
+
+  function saveAddresses() {
+    try {
+      localStorage.setItem("zapcart-addresses", JSON.stringify(addresses));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function renderSelectedAddress() {
+    const address = getSelectedAddress();
+    $("headerAddress").textContent = `${address.label} · ${address.address} ⌄`;
+    $("checkoutAddressLabel").textContent = address.label;
+    $("checkoutAddressText").textContent = address.address;
+  }
+
+  function renderAddressOptions() {
+    const options = $("addressOptions");
+    options.innerHTML = "";
+    addresses.forEach((address) => {
+      const label = document.createElement("label");
+      label.className = "address-option";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "savedAddress";
+      radio.value = address.id;
+      radio.checked = address.id === selectedAddressId;
+      const details = document.createElement("span");
+      details.innerHTML = `<strong>${escapeHTML(address.label)}</strong><span>${escapeHTML(address.address)}</span>`;
+      label.append(radio, details);
+      options.appendChild(label);
+    });
+  }
+
+  function openAddressSelector() {
+    renderAddressOptions();
+    $("newAddressForm").hidden = true;
+    $("addressError").textContent = "";
+    $("addressModal").classList.add("open");
+    $("addressModal").setAttribute("aria-hidden", "false");
+  }
+
+  function closeAddressSelector() {
+    $("addressModal").classList.remove("open");
+    $("addressModal").setAttribute("aria-hidden", "true");
+  }
+
+  function selectAddress(addressId) {
+    if (!addresses.some((address) => address.id === addressId)) return;
+    selectedAddressId = addressId;
+    let isSaved = true;
+    try {
+      localStorage.setItem("zapcart-selected-address", addressId);
+    } catch {
+      isSaved = false;
+    }
+    renderSelectedAddress();
+    if ($("accountDrawer").classList.contains("open") && $("accountTitle").textContent === "Address") {
+      renderAccount("Address");
+    }
+    closeAddressSelector();
+    showToast(isSaved ? "Delivery address updated" : "Address selected for this session only");
+  }
+
   function renderCategories() {
     $("categoryList").innerHTML = "";
     const allCategories = [{ name: "All", icon: "🛍️" }, ...categories];
@@ -81,6 +197,7 @@
       button.innerHTML = `<span>${category.icon}</span><strong>${category.name}</strong>`;
       button.addEventListener("click", () => {
         activeCategory = category.name;
+        $("categoryFilter").value = activeCategory;
         $("clearFilter").hidden = activeCategory === "All";
         $("productsTitle").textContent = activeCategory === "All" ? "Daily essentials" : category.name;
         renderCategories();
@@ -95,20 +212,40 @@
     return products.filter((product) => {
       const categoryMatches = activeCategory === "All" || product.category === activeCategory;
       const searchMatches = !query || `${product.name} ${product.category} ${product.size}`.toLowerCase().includes(query);
-      return categoryMatches && searchMatches;
+      const priceRange = $("priceFilter").value;
+      const priceMatches = priceRange === "all"
+        || (priceRange === "under-100" && product.price < 100)
+        || (priceRange === "100-500" && product.price >= 100 && product.price <= 500)
+        || (priceRange === "over-500" && product.price > 500);
+      const minimumDiscount = Number($("discountFilter").value) || 0;
+      const discountPercent = ((product.oldPrice - product.price) / product.oldPrice) * 100;
+      return categoryMatches && searchMatches && priceMatches && discountPercent >= minimumDiscount;
     });
   }
 
   function renderProducts() {
     const filtered = getFilteredProducts();
+    const sortBy = $("sortProducts").value;
+    if (sortBy === "price-asc") filtered.sort((a, b) => a.price - b.price);
+    else if (sortBy === "price-desc") filtered.sort((a, b) => b.price - a.price);
+    else if (sortBy === "discount-desc") filtered.sort((a, b) => ((b.oldPrice - b.price) / b.oldPrice) - ((a.oldPrice - a.price) / a.oldPrice));
+    else if (sortBy === "name-asc") filtered.sort((a, b) => a.name.localeCompare(b.name));
     $("productGrid").hidden = filtered.length === 0;
     $("emptyState").hidden = filtered.length !== 0;
+    const hasFilters = activeCategory !== "All"
+      || $("searchInput").value.trim() !== ""
+      || $("priceFilter").value !== "all"
+      || $("discountFilter").value !== "all"
+      || sortBy !== "featured";
+    $("clearFilter").hidden = !hasFilters;
     const productCard = (product) => {
       const quantity = cart.get(product.id)?.quantity || 0;
+      const isSaved = wishlist.has(product.id);
       const control = quantity
         ? `<div class="quantity-control"><button type="button" data-action="decrease" data-id="${product.id}" aria-label="Remove ${product.name}">−</button><span>${quantity}</span><button type="button" data-action="increase" data-id="${product.id}" aria-label="Add ${product.name}">+</button></div>`
         : `<button class="add-button" type="button" data-action="add" data-id="${product.id}">ADD</button>`;
       return `<article class="product-card" data-product="${product.id}">
+        <button class="wishlist-button ${isSaved ? "saved" : ""}" type="button" data-wishlist-action="${isSaved ? "remove" : "add"}" data-id="${product.id}" aria-label="${isSaved ? "Remove" : "Add"} ${product.name} ${isSaved ? "from" : "to"} wishlist">${isSaved ? "♥" : "♡"}</button>
         <div class="product-image" aria-label="${product.name}">${product.icon}</div>
         <div class="product-info">
           <span class="delivery-time">10 MIN</span>
@@ -123,7 +260,7 @@
     };
 
     const query = $("searchInput").value.trim();
-    if (activeCategory === "All" && !query) {
+    if (activeCategory === "All" && !query && $("priceFilter").value === "all" && $("discountFilter").value === "all" && sortBy === "featured") {
       const grocery = filtered.filter((product) => product.category !== "Electronics & Accessories");
       const electronics = filtered.filter((product) => product.category === "Electronics & Accessories");
       $("productGrid").className = "product-grid shelves";
@@ -226,6 +363,24 @@
     toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2200);
   }
 
+  function saveWishlist() {
+    localStorage.setItem("zapcart-wishlist", JSON.stringify([...wishlist]));
+  }
+
+  function toggleWishlist(productId) {
+    const product = products.find((item) => item.id === productId);
+    if (!product) return;
+    if (wishlist.has(productId)) {
+      wishlist.delete(productId);
+      showToast("Removed from wishlist");
+    } else {
+      wishlist.add(productId);
+      showToast("Added to wishlist");
+    }
+    saveWishlist();
+    renderProducts();
+  }
+
   function openLogin() {
     $("loginModal").classList.add("open");
     $("loginModal").setAttribute("aria-hidden", "false");
@@ -256,6 +411,7 @@
 
   function openCheckout() {
     const { subtotal } = getCartSummary();
+    renderSelectedAddress();
     couponDiscount = couponDiscount > subtotal ? 0 : couponDiscount;
     $("checkoutSubtotal").textContent = `₹${subtotal}`;
     $("checkoutDelivery").textContent = "₹25";
@@ -286,9 +442,29 @@
   }
 
   function renderAccount(section) {
+    if (section === "Address") {
+      $("accountKicker").textContent = "SAVED ADDRESSES";
+      $("accountContent").innerHTML = addresses.map((address) => `
+        <article class="account-card">
+          <h3>${escapeHTML(address.label)}${address.id === selectedAddressId ? " · Current" : ""}</h3>
+          <p>${escapeHTML(address.address)}</p>
+          ${address.id === selectedAddressId ? "" : `<button class="address-use-button" type="button" data-account-address="${escapeHTML(address.id)}">Deliver here</button>`}
+        </article>`).join("") + `<button class="checkout-button" type="button" data-address-selector>Add or choose an address</button>`;
+      return;
+    }
     if (section === "Orders") {
       $("accountKicker").textContent = "YOUR ORDERS";
-      $("accountContent").innerHTML = orders.map((order) => `<article class="order-card"><div class="order-card-head"><strong>Order #${order.id}</strong><span class="order-status">${order.status}</span></div><div class="order-track">${[1,2,3,4].map((stage) => `<span class="${stage <= order.stage ? "done" : ""}"></span>`).join("")}</div><p>${order.items}</p><p><strong>₹${order.total}</strong> · ${order.eta}</p></article>`).join("");
+      $("accountContent").innerHTML = orders.map((order) => `<article class="order-card"><div class="order-card-head"><strong>Order #${order.id}</strong><span class="order-status">${order.status}</span></div><div class="order-track">${[1,2,3,4].map((stage) => `<span class="${stage <= order.stage ? "done" : ""}"></span>`).join("")}</div><p>${order.items}</p>${order.address ? `<p>Deliver to ${escapeHTML(order.addressLabel)} · ${escapeHTML(order.address)}</p>` : ""}<p><strong>₹${order.total}</strong> · ${order.eta}</p></article>`).join("");
+      return;
+    }
+    if (section === "Wishlist") {
+      $("accountKicker").textContent = "SAVED PRODUCTS";
+      const savedProducts = [...wishlist].map((id) => products.find((product) => product.id === id)).filter(Boolean);
+      if (!savedProducts.length) {
+        $("accountContent").innerHTML = `<div class="wishlist-empty"><span>♡</span><h3>Your wishlist is empty</h3><p>Tap the heart on any product to save it here.</p></div>`;
+        return;
+      }
+      $("accountContent").innerHTML = savedProducts.map((product) => `<article class="wishlist-line"><div class="wishlist-image">${product.icon}</div><div class="wishlist-info"><h3>${product.name}</h3><p>${product.size}</p><strong>₹${product.price}</strong></div><div class="wishlist-actions"><button type="button" data-wishlist-cart="${product.id}">Add</button><button type="button" data-wishlist-remove="${product.id}" aria-label="Remove ${product.name}">×</button></div></article>`).join("");
       return;
     }
     if (section === "Notifications") {
@@ -298,7 +474,8 @@
       return;
     }
     $("accountKicker").textContent = "YOUR ACCOUNT";
-    $("accountContent").innerHTML = `<div class="account-card"><h3>Saved address</h3><p><strong>Home</strong></p><p>Sector 18, Noida, Uttar Pradesh 201301</p></div><div class="account-card"><h3>Payments</h3><p>UPI · Demo payment</p><p>Cards · No saved cards</p></div><div class="account-tabs"><button type="button" data-account-section="Address">🏠 Address</button><button type="button" data-account-section="Payments">💳 Payments</button><button type="button" data-account-section="Support">🎧 Support</button><button type="button" data-account-section="Settings">⚙ Settings</button></div>`;
+    const address = getSelectedAddress();
+    $("accountContent").innerHTML = `<div class="account-card"><h3>Current delivery address</h3><p><strong>${escapeHTML(address.label)}</strong></p><p>${escapeHTML(address.address)}</p></div><div class="account-card"><h3>Payments</h3><p>UPI · Demo payment</p><p>Cards · No saved cards</p></div><div class="account-tabs"><button type="button" data-account-section="Address">🏠 Address</button><button type="button" data-account-section="Payments">💳 Payments</button><button type="button" data-account-section="Support">🎧 Support</button><button type="button" data-account-section="Settings">⚙ Settings</button><button type="button" data-account-section="Wishlist">♡ Wishlist (${wishlist.size})</button></div>`;
   }
 
   $("loginButton").addEventListener("click", openLogin);
@@ -343,9 +520,27 @@
   });
 
   document.addEventListener("click", (event) => {
+    const wishlistButton = event.target.closest("[data-wishlist-action]");
+    if (wishlistButton) {
+      toggleWishlist(Number(wishlistButton.dataset.id));
+      return;
+    }
+    const wishlistCartButton = event.target.closest("[data-wishlist-cart]");
+    if (wishlistCartButton) {
+      updateCart(Number(wishlistCartButton.dataset.wishlistCart), 1);
+      showToast("Added to cart");
+      return;
+    }
+    const wishlistRemoveButton = event.target.closest("[data-wishlist-remove]");
+    if (wishlistRemoveButton) {
+      toggleWishlist(Number(wishlistRemoveButton.dataset.wishlistRemove));
+      renderAccount("Wishlist");
+      return;
+    }
     const promoCategory = event.target.closest("[data-category]");
     if (promoCategory) {
       activeCategory = promoCategory.dataset.category;
+      $("categoryFilter").value = activeCategory;
       $("clearFilter").hidden = false;
       $("productsTitle").textContent = activeCategory;
       renderCategories();
@@ -361,6 +556,7 @@
     const shelfButton = event.target.closest("[data-shelf-category]");
     if (shelfButton) {
       activeCategory = shelfButton.dataset.shelfCategory;
+      $("categoryFilter").value = activeCategory;
       $("clearFilter").hidden = activeCategory === "All";
       $("productsTitle").textContent = activeCategory === "All" ? "Daily essentials" : "Electronics";
       renderCategories();
@@ -380,13 +576,28 @@
   });
 
   $("searchInput").addEventListener("input", () => {
-    $("clearFilter").hidden = false;
     renderProducts();
+  });
+  $("categoryFilter").innerHTML += [...new Set(products.map((product) => product.category))]
+    .sort((a, b) => a.localeCompare(b))
+    .map((category) => `<option value="${category}">${category}</option>`)
+    .join("");
+  $("categoryFilter").addEventListener("change", () => {
+    activeCategory = $("categoryFilter").value;
+    $("productsTitle").textContent = activeCategory === "All" ? "Daily essentials" : activeCategory;
+    renderCategories();
+    renderProducts();
+  });
+  ["priceFilter", "discountFilter", "sortProducts"].forEach((id) => {
+    $(id).addEventListener("change", renderProducts);
   });
   $("clearFilter").addEventListener("click", () => {
     activeCategory = "All";
     $("searchInput").value = "";
-    $("clearFilter").hidden = true;
+    $("categoryFilter").value = "All";
+    $("priceFilter").value = "all";
+    $("discountFilter").value = "all";
+    $("sortProducts").value = "featured";
     $("productsTitle").textContent = "Daily essentials";
     renderCategories();
     renderProducts();
@@ -418,7 +629,54 @@
       $("couponMessage").textContent = code ? "Coupon is invalid or minimum order is not met" : "Enter a coupon code";
     }
   });
-  $("changeAddress").addEventListener("click", () => showToast("Demo address editor ready"));
+  $("locationButton").addEventListener("click", openAddressSelector);
+  $("changeAddress").addEventListener("click", openAddressSelector);
+  $("closeAddress").addEventListener("click", closeAddressSelector);
+  $("addressModal").addEventListener("click", (event) => {
+    if (event.target === $("addressModal")) closeAddressSelector();
+  });
+  $("showAddressForm").addEventListener("click", () => {
+    $("newAddressForm").hidden = false;
+    $("addressLabelInput").focus();
+  });
+  $("cancelAddressForm").addEventListener("click", () => {
+    $("newAddressForm").reset();
+    $("newAddressForm").hidden = true;
+    $("addressError").textContent = "";
+  });
+  $("useAddress").addEventListener("click", () => {
+    const selected = document.querySelector('input[name="savedAddress"]:checked');
+    selectAddress(selected ? selected.value : selectedAddressId);
+  });
+  $("newAddressForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const label = $("addressLabelInput").value.trim();
+    const address = $("addressTextInput").value.trim();
+    if (!label || !address) {
+      $("addressError").textContent = "Enter an address label and the full delivery address.";
+      return;
+    }
+    let id = `address-${Date.now()}`;
+    while (addresses.some((savedAddress) => savedAddress.id === id)) id += "-new";
+    addresses.push({ id, label: label.slice(0, 24), address: address.slice(0, 200) });
+    const addressesSaved = saveAddresses();
+    selectedAddressId = id;
+    let selectionSaved = true;
+    try {
+      localStorage.setItem("zapcart-selected-address", id);
+    } catch {
+      selectionSaved = false;
+    }
+    $("newAddressForm").reset();
+    renderSelectedAddress();
+    if ($("accountDrawer").classList.contains("open") && $("accountTitle").textContent === "Address") {
+      renderAccount("Address");
+    }
+    closeAddressSelector();
+    showToast(addressesSaved && selectionSaved
+      ? "Address saved and selected"
+      : "Address selected for this session; browser storage is unavailable");
+  });
   $("closeCart").addEventListener("click", closeCart);
   $("drawerOverlay").addEventListener("click", closeCart);
   $("checkoutButton").addEventListener("click", () => {
@@ -440,6 +698,8 @@
       stage: 1,
       total: subtotal + 25 - couponDiscount,
       items: [...cart.values()].map((entry) => entry.product.name).join(", "),
+      addressLabel: getSelectedAddress().label,
+      address: getSelectedAddress().address,
       eta: `Arriving in 10 minutes · ${payment}`
     };
     orders.unshift(newOrder);
@@ -456,7 +716,21 @@
     if (!accountButton) return;
     const section = accountButton.dataset.accountSection;
     $("accountTitle").textContent = section;
+    if (section === "Wishlist" || section === "Address") {
+      renderAccount(section);
+      return;
+    }
     $("accountContent").innerHTML = `<div class="account-card"><h3>${section}</h3><p>${section === "Address" ? "Home · Sector 18, Noida" : section === "Payments" ? "UPI, Cards and Cash on Delivery" : section === "Support" ? "Demo support available 24×7" : "Account preferences"}</p></div>`;
+  });
+  document.addEventListener("click", (event) => {
+    const selectorButton = event.target.closest("[data-address-selector]");
+    if (selectorButton) {
+      openAddressSelector();
+      return;
+    }
+    const addressButton = event.target.closest("[data-account-address]");
+    if (!addressButton) return;
+    selectAddress(addressButton.dataset.accountAddress);
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -464,6 +738,7 @@
       closeLogin();
       closeProductDetail();
       closeCheckout();
+      closeAddressSelector();
       closeAccount();
     }
   });
@@ -471,4 +746,5 @@
   renderCategories();
   renderProducts();
   renderCart();
+  renderSelectedAddress();
 })();
